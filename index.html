@@ -269,7 +269,7 @@ html,body{height:100%}
   #banner{top:30%}
 }
 
-/* Écran publicité 30 secondes (bannière Adsterra dans iframe isolée) */
+/* Écran publicité 30 secondes (bannière Adsterra chargée directement dans la page) */
 #adScr{align-items:center;overflow-y:auto;background:rgba(7,26,38,.94);z-index:5}
 #adScr .card{max-width:420px;gap:10px;text-align:center;margin-block:auto}
 #adScr h2{font-size:26px}
@@ -277,19 +277,19 @@ html,body{height:100%}
 #adBar{height:10px;border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden}
 #adBar i{display:block;height:100%;width:100%;background:var(--sun);border-radius:99px;transition:width .25s linear}
 #adFrameWrap{width:min(300px,92vw);height:250px;margin:0 auto;border-radius:12px;overflow:hidden;background:#fff;display:grid;place-items:center}
-#adFrame{width:300px;height:250px;border:0;display:block;background:#fff}
+#adSlot{width:300px;height:250px;display:block;background:#fff}
 #adContinueBtn:disabled,#adAbandonBtn:disabled{opacity:.45;cursor:not-allowed;transform:none;pointer-events:none}
 .ad-note{margin:0;font-size:12px;opacity:.75}
 @media (max-height:620px){
   #adScr .card{gap:7px}
   #adCount{font-size:32px}
   #adFrameWrap{height:180px}
-  #adFrame{transform:scale(.72);transform-origin:center}
+  #adSlot{transform:scale(.72);transform-origin:center}
 }
 
-/* Publicité coin haut (bannière Adsterra 320x50 réduite, iframe isolée) */
+/* Publicité coin haut (bannière Adsterra 320x50 réduite, chargée directement dans la page) */
 #cornerAd{position:absolute;top:max(8px,env(safe-area-inset-top,0px));right:max(10px,env(safe-area-inset-right,0px));width:min(42vw,220px);aspect-ratio:320/50;z-index:4;border-radius:8px;overflow:hidden;background:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);pointer-events:auto}
-#cornerAdFrame{width:320px;height:50px;border:0;display:block;background:#fff;transform-origin:top left}
+#cornerAdSlot{width:320px;height:50px;display:block;background:#fff;transform-origin:top left}
 body[data-state="countdown"] #cornerAd,body[data-state="race"] #cornerAd,body[data-state="finished"] #cornerAd,body[data-state="pause"] #cornerAd{top:calc(max(8px,env(safe-area-inset-top,0px)) + 56px)}
 @media (orientation:landscape){#cornerAd{width:min(32vw,280px)}}
 @media (max-height:320px){#cornerAd{width:min(30vw,220px)}body[data-state="countdown"] #cornerAd,body[data-state="race"] #cornerAd,body[data-state="finished"] #cornerAd,body[data-state="pause"] #cornerAd{top:52px}}
@@ -320,7 +320,7 @@ body[data-state="countdown"] #cornerAd,body[data-state="race"] #cornerAd,body[da
     <div id="banner"></div>
   </div>
 
-  <div id="cornerAd" aria-label="Publicité" hidden><iframe id="cornerAdFrame" title="Publicité" width="320" height="50" scrolling="no" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe></div>
+  <div id="cornerAd" aria-label="Publicité" hidden><div id="cornerAdSlot"></div></div>
 
   <div id="controls" class="gutter" hidden>
     <div class="pad">
@@ -494,7 +494,7 @@ body[data-state="countdown"] #cornerAd,body[data-state="race"] #cornerAd,body[da
       <h2>Publicité</h2>
       <p id="adCount">30</p>
       <div id="adBar"><i id="adBarFill"></i></div>
-      <div id="adFrameWrap"><iframe id="adFrame" title="Publicité" width="300" height="250" scrolling="no" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"></iframe></div>
+      <div id="adFrameWrap"><div id="adSlot"></div></div>
       <p class="ad-note">Regarde la publicité jusqu'à la fin : les boutons Abandonner et Continuer se débloquent seulement quand le compte à rebours arrive à 0.</p>
       <div class="btnrow"><button id="adAbandonBtn" class="cta alt" disabled>Abandonner (30s)</button><button id="adContinueBtn" class="cta" disabled>Continuer le jeu (30s)</button></div>
     </div>
@@ -2039,7 +2039,9 @@ function setState(s) {
   show('controls', (COARSE || save.driveMode !== 'touches') && (s === 'countdown' || s === 'race' || s === 'finished'));
   show('pauseScr', s === 'pause'); show('resultScr', s === 'results'); show('adScr', s === 'ad');
   document.body.dataset.state = s;
-  show('cornerAd', s === 'countdown' || s === 'race' || s === 'finished' || s === 'pause');
+  const cornerAdVisible = s === 'countdown' || s === 'race' || s === 'finished' || s === 'pause';
+  show('cornerAd', cornerAdVisible);
+  if (cornerAdVisible && typeof loadCornerAd === 'function') loadCornerAd();
   if (typeof fitCornerAd === 'function') fitCornerAd();
 }
 function startRace() {
@@ -2173,40 +2175,55 @@ $('leaveOnlineBtn').addEventListener('click', () => { destroyNet(); net.mode = '
 $('shareBtn').addEventListener('click', shareScore);
 
 
-/* Publicité coin haut : bannière 320x50 dans une iframe isolée (aucun conflit atOptions
-   avec la pub 300x250 de fin de partie), réduite pour rester discrète en haut au coin. */
+/* Publicités Adsterra chargées directement dans la page (pas d'iframe srcdoc
+   sandboxée à origine nulle, qu'Adsterra ne remplit pas). Les chargements sont
+   mis en file car chaque bannière lit la variable globale atOptions. */
+let adsterraQueue = Promise.resolve();
+function loadAdsterraBanner(slot, key, width, height) {
+  const run = () => new Promise(resolve => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; resolve(); } };
+    slot.innerHTML = '';
+    window.atOptions = { key: key, format: 'iframe', height: height, width: width, params: {} };
+    const script = document.createElement('script');
+    script.async = false;
+    script.dataset.cfasync = 'false';
+    script.src = 'https://bauval.org/22/' + key;
+    script.onload = done;
+    script.onerror = done;
+    slot.appendChild(script);
+    setTimeout(done, 10000);
+  });
+  adsterraQueue = adsterraQueue.then(run, run);
+  return adsterraQueue;
+}
+
+/* Publicité coin haut : bannière 320x50 réduite pour rester discrète en haut
+   au coin, chargée la première fois que l'emplacement devient visible. */
 function fitCornerAd() {
-  const wrap = $('cornerAd'), frame = $('cornerAdFrame');
-  if (!wrap || !frame || wrap.hidden) return;
-  frame.style.transform = 'scale(' + (wrap.clientWidth / 320) + ')';
+  const wrap = $('cornerAd'), slot = $('cornerAdSlot');
+  if (!wrap || !slot || wrap.hidden) return;
+  slot.style.transform = 'scale(' + (wrap.clientWidth / 320) + ')';
 }
 function loadCornerAd() {
-  const frame = $('cornerAdFrame');
-  if (!frame || frame.dataset.loaded) return;
-  frame.dataset.loaded = '1';
-  frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:320px;height:50px;overflow:hidden;background:#fff}</style></head><body>'
-    + '<scr' + 'ipt>atOptions = {\'key\' : \'6e727a9d20e33b1b7123e439a7b73bc6\', \'format\' : \'iframe\', \'height\' : 50, \'width\' : 320, \'params\' : {}};</scr' + 'ipt>'
-    + '<scr' + 'ipt src="https://bauval.org/22/6e727a9d20e33b1b7123e439a7b73bc6"></scr' + 'ipt>'
-    + '</body></html>';
+  const slot = $('cornerAdSlot');
+  if (!slot || slot.dataset.loaded) return;
+  slot.dataset.loaded = '1';
+  loadAdsterraBanner(slot, '6e727a9d20e33b1b7123e439a7b73bc6', 320, 50);
   fitCornerAd();
 }
 window.addEventListener('resize', fitCornerAd);
-loadCornerAd();
 
-/* Écran pub 30 s : Adsterra n'a pas de vidéo récompensée, le jeu gère le compte à rebours
-   et affiche la bannière 300x250 dans une iframe isolée, chargée seulement à cet écran. */
+/* Écran pub 30 s : Adsterra n'a pas de vidéo récompensée, le jeu gère le compte
+   à rebours et affiche la bannière 300x250 directement dans la page, chargée
+   seulement à cet écran. */
 let adTimer = 0, adLeftMs = 30000, adLastTick = 0;
 function loadAdBanner() {
-  const frame = $('adFrame');
-  const doc = '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:300px;height:250px;overflow:hidden;background:#fff}</style></head><body>'
-    + '<scr' + 'ipt>atOptions = {\'key\' : \'dd52b49f35cff919c06262ae5a2e4ca3\', \'format\' : \'iframe\', \'height\' : 250, \'width\' : 300, \'params\' : {}};</scr' + 'ipt>'
-    + '<scr' + 'ipt src="https://bauval.org/22/dd52b49f35cff919c06262ae5a2e4ca3"></scr' + 'ipt>'
-    + '</body></html>';
-  frame.srcdoc = doc;
+  loadAdsterraBanner($('adSlot'), 'dd52b49f35cff919c06262ae5a2e4ca3', 300, 250);
 }
 function stopAdScreen() {
   clearInterval(adTimer); adTimer = 0;
-  const frame = $('adFrame'); if (frame) frame.srcdoc = '';
+  const slot = $('adSlot'); if (slot) slot.innerHTML = '';
 }
 function updateAdCountdown() {
   const now = Date.now();
